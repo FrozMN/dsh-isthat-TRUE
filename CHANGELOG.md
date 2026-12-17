@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here.
 
+## 0.1.1 — 2026-12-17
+
+### Fixed
+
+- Dark-theme contrast: the active depth option and the primary **Check** button now use theme foreground/background tokens, so their labels stay readable instead of white-on-white.
+- The dialog uses the raised surface token instead of the mid-gray overlay token, with stronger borders and clearer trigger/input surfaces in dark mode.
+- Primary button hover and active depth states use the theme's button-primary tokens for consistent light and dark palettes.
+
 ## 0.1.0 — 2026-12-17
 
 Initial release.

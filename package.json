@@ -1,6 +1,6 @@
 {
   "name": "dsh-isthat-TRUE",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Quick fact-check composer for DeepSeek Harness: paste text, a web link, or images and send a ready-made fact-check prompt with one click.",
   "type": "module",
