@@ -1,0 +1,9 @@
+node_modules/
+*.tgz
+*.log
+.tmp/
+.env
+.env.*
+examples/
+screenshots/
+sample-images/
