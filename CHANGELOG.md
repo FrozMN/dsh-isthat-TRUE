@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here.
 
+## 0.2.0 — 2026-12-20
+
+### Added
+
+- Built-in image-format adaptation for the fact-check dialog.
+- Browser-side conversion using Chromium's image decoders and canvas for BMP/DIB, ICO/CUR, and AVIF, with a host fallback.
+- Host-side conversion route (`POST /isthat-true/convert`, authenticated) using the Sharp build already shipped with DSH Desktop. Converts TIFF, SVG, AVIF, and other formats Sharp can decode to PNG/WebP.
+- Format sniffing by magic bytes, including mislabeled files; native PNG/JPEG/WebP/GIF files pass through unchanged.
+- Conversions cap the long edge at 4096px, input at 24 MB, and switch to WebP when PNG output would be too large.
+- The send button is disabled while images are converting; closing the dialog cancels pending conversions without attaching them.
+- Inline “converting” state and clear errors for HEIC/HEIF, unsupported formats, missing Sharp, or oversized images.
+
 ## 0.1.1 — 2026-12-17
 
 ### Fixed

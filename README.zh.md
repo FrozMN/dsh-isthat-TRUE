@@ -7,7 +7,7 @@
 ## 功能
 
 - **输入框按钮和弹窗**：按钮位于输入框工具行，紧邻现有控件。
-- **文字、链接和图片**：粘贴文字或 URL；图片（PNG / JPEG / WebP / GIF）可以通过粘贴、拖入或文件选择添加。
+- **文字、链接和图片**：粘贴文字或 URL；图片可以通过粘贴、拖入或文件选择添加。BMP、SVG、AVIF、TIFF 等额外格式会自动转换为 PNG/WebP。
 - **一步发送**：**Enter** 发送，**Shift+Enter** 换行，**Esc** 关闭窗口。
 - **核查深度**：发送前可选 **快速**（默认）、**标准** 或 **深入**。
 - **随包事实核查技能**：`isthat-true` 技能要求使用网页证据、独立来源、优先一手来源、可追溯的 URL 和引文；证据不足时明确写“无法核实”。
@@ -20,6 +20,21 @@
 - 带有标准对话输入框的 DeepSeek Harness Web 或 Desktop profile。
 - 当前会话中 `web_search` 和 `web_fetch` 工具可用。插件本身不提供搜索后端，也不需要额外 API Key。
 - 已在 Windows 11 + DSH `0.2.2-rc.1` 上测试。
+
+## 图片格式
+
+DSH 原生附件通道接受 PNG、JPEG、WebP、GIF。弹窗会按真实字节嗅探格式，并把其他格式在创建附件前规范化：
+
+| 输入格式 | 处理方式 |
+|---|---|
+| PNG、JPEG、WebP、GIF | 原样直通；MIME 标签标错时按真实字节修正 |
+| BMP、DIB、ICO/CUR、AVIF | 浏览器侧用 Chromium 解码并经 canvas 转成 PNG/WebP；失败时回退宿主转换器 |
+| TIFF、SVG | 宿主侧使用 DSH Desktop 自带的 Sharp 转成 PNG/WebP |
+| Sharp 能解码的其他格式 | 尝试由宿主转换器转换 |
+| HEIC/HEIF | 通常不支持：DSH 自带的 Sharp/libvips 没有 HEVC 解码器；会给出明确错误 |
+| XPM 及其他无法解码的格式 | 报“不支持”，请先转成 PNG/JPEG |
+
+转换限制：非原生输入最大 **24 MB**；输出长边最多 **4096 px**。优先 PNG，若 PNG 过大则改用更小的 WebP。转换在内存中完成，不写临时文件。
 
 ## 安装
 
@@ -58,11 +73,11 @@ dsh plugin --profile desktop add ./dsh-isthat-TRUE
 
 ## 工作方式
 
-- **Host 侧**（[index.js](index.js)）：把 [skills/isthat-true/SKILL.md](skills/isthat-true/SKILL.md) 注册到 `ctx.skills`。
+- **Host 侧**（[index.js](index.js)）：把 [skills/isthat-true/SKILL.md](skills/isthat-true/SKILL.md) 注册到 `ctx.skills`，并提供需要同源鉴权的 `POST /isthat-true/convert` 路由。路由调用 DSH Desktop 自带的 Sharp，不新增运行时依赖。
 - **Client 侧**（[client.js](client.js)）：在 `conversation.input.left` 槽注册按钮；使用 DSH 的公开输入框动作（`setDraft()` 和 `submit()`）发送封装后的提示词。
-- **图片**：通过 `conversation.createDrafts(..., false)` 作为浏览器内联草稿附件加入，再随消息发送；插件不会上传到其他位置。
+- **图片**：按魔数嗅探真实格式；浏览器可解码的格式在客户端转换，其他格式走同源宿主路由。转换后的 PNG/WebP 通过 `conversation.createDrafts(..., false)` 作为浏览器内联草稿附件加入，再随消息发送；插件不会上传到其他位置。
 - **不读取剪贴板、不后台监听**：内容只通过用户在弹窗中的粘贴、拖入或文件选择进入。
-- **不额外发起网络请求**：所有搜索与抓取都走 DSH 已配置的 `web_search` / `web_fetch`。
+- **不调用外部服务**：额外格式在浏览器本地或同源宿主路由中转换；所有搜索与抓取都走 DSH 已配置的 `web_search` / `web_fetch`。
 
 随包技能针对以下输入提供了分流指引：
 
@@ -83,6 +98,7 @@ dsh plugin --profile desktop add ./dsh-isthat-TRUE
 
 - 需要当前会话具备可用的 `web_search` 和 `web_fetch` 链路。
 - 插件不实现 OCR、反向图片搜索或自建搜索引擎；图片识别与网页取证依赖当前模型和 DSH 工具。
+- 额外格式的支持受本机解码器限制：浏览器侧依赖 Chromium 能解码的格式，宿主侧依赖 DSH Desktop 自带的 Sharp。**HEIC/HEIF、XPM、PSD、JXL 和相机 RAW 不保证支持**，可能被明确报为不支持。
 - 图片附件使用当前 DSH 的对话 API；如果当前 DSH 版本无法从弹窗附加图片，请直接把图片粘贴到输入框。
 - 使用快速核查窗口前，输入框必须为空（没有草稿或附件）。
 - 深度设置只是提示词指引，不是强制的 token 或工具调用上限。

@@ -1,8 +1,8 @@
 {
   "name": "dsh-isthat-TRUE",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
-  "description": "Quick fact-check composer for DeepSeek Harness: paste text, a web link, or images and send a ready-made fact-check prompt with one click.",
+  "description": "Quick fact-check composer for DeepSeek Harness: paste text, a web link, or images and send a ready-made fact-check prompt with one click. Converts common extra image formats (BMP, SVG, AVIF, TIFF, and more) to PNG/WebP automatically.",
   "type": "module",
   "license": "MIT",
   "author": "FrozMN",

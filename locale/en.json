@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Is that TRUE?",
-    "description": "Quick fact-check composer: paste text, a web link, or images and send a ready-made, web-searching fact-check prompt with one click."
+    "description": "Quick fact-check composer: paste text, a web link, or images and send a ready-made, web-searching fact-check prompt with one click. Converts extra image formats such as BMP, SVG, AVIF, and TIFF to PNG/WebP."
   }
 }

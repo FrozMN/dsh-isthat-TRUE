@@ -7,7 +7,7 @@ A quick fact-check composer for [DeepSeek Harness](https://github.com/deepseek-a
 ## Features
 
 - **Composer button and dialog** — lives in the composer tool row, beside the existing controls.
-- **Text, links, and images** — paste text or a URL, then add PNG / JPEG / WebP / GIF images by pasting, dragging, or picking files.
+- **Text, links, and images** — paste text or a URL, then add images by pasting, dragging, or picking files. Extra formats such as BMP, SVG, AVIF, and TIFF are normalized to PNG/WebP automatically.
 - **One-step sending** — **Enter** sends, **Shift+Enter** adds a new line, and **Esc** closes the dialog.
 - **Depth control** — choose **Quick** (default), **Standard**, or **Deep** before sending.
 - **Bundled fact-check skill** — the `isthat-true` skill enforces web-based evidence, independent sources, primary-source preference, traceable URLs and quotes, and an explicit “cannot verify” result when evidence is missing.
@@ -21,6 +21,20 @@ A quick fact-check composer for [DeepSeek Harness](https://github.com/deepseek-a
 - Working `web_search` and `web_fetch` tools in the current session. The plugin does not ship a search backend or API keys of its own.
 - Tested with DSH `0.2.2-rc.1` on Windows 11.
 
+## Image formats
+
+DSH's native attachment path accepts PNG, JPEG, WebP, and GIF. The dialog sniffs the real bytes and normalizes other formats before creating the attachment:
+
+| Input format | How it is handled |
+|---|---|
+| PNG, JPEG, WebP, GIF | Passed through unchanged; a wrong MIME label is corrected |
+| BMP, DIB, ICO/CUR, AVIF | Decoded in Chromium and redrawn to PNG/WebP in the browser; falls back to the host converter |
+| TIFF, SVG | Converted to PNG/WebP by the host using Sharp bundled with DSH Desktop |
+| Other formats Sharp can decode | Attempted by the host converter |
+| HEIC/HEIF | Usually unsupported: the bundled Sharp/libvips has no HEVC decoder; a clear error is shown |
+| XPM and other undecodable formats | Reported as unsupported; convert to PNG/JPEG first |
+
+Conversion limits: non-native inputs up to **24 MB**; output long edge capped at **4096 px**. PNG is preferred, with WebP used if it is smaller or the PNG would exceed the output budget. Conversion happens in memory; no temporary file is written.
 ## Install
 
 From GitHub:
@@ -58,11 +72,11 @@ These budgets are prompt-level guidance, not hard limits enforced by the plugin.
 
 ## How it works
 
-- **Host half** ([index.js](index.js)) registers the bundled `isthat-true` skill from [skills/isthat-true/SKILL.md](skills/isthat-true/SKILL.md) in `ctx.skills`.
+- **Host half** ([index.js](index.js)) registers the bundled `isthat-true` skill from [skills/isthat-true/SKILL.md](skills/isthat-true/SKILL.md) in `ctx.skills`, and exposes an authenticated `POST /isthat-true/convert` route. The route uses the Sharp build already shipped with DSH Desktop, with no added runtime dependency.
 - **Client half** ([client.js](client.js)) registers a button in the `conversation.input.left` slot. It uses DSH's public composer actions (`setDraft()` and `submit()`) to send the wrapped prompt.
-- **Images** are added as inline browser draft attachments through `conversation.createDrafts(..., false)`, then attached to the outgoing message. They are not uploaded anywhere else by the plugin.
+- **Images** are sniffed by magic bytes. Browser-decodable extra formats are converted client-side; the rest use the same-origin host route. The resulting PNG/WebP files are added as inline browser draft attachments through `conversation.createDrafts(..., false)`, then attached to the outgoing message. They are not uploaded anywhere else by the plugin.
 - **No clipboard access and no background monitoring** — content enters the dialog only through the user's paste, drop, or file picker action.
-- **No extra network calls** — all web searches and fetches go through DSH's configured `web_search` / `web_fetch` providers.
+- **No external service calls** — extra formats are converted locally in the browser or through the same-origin host route. All web searches and fetches go through DSH's configured `web_search` / `web_fetch` providers.
 
 The bundled skill contains input-type guidance for:
 
@@ -83,6 +97,7 @@ The bundled skill contains input-type guidance for:
 
 - Requires a working `web_search` and `web_fetch` chain in the session.
 - The plugin does not implement OCR, reverse-image search, or its own search engine. Image reading and web evidence depend on the current model and DSH's tools.
+- Extra-format support is limited by the decoders available on the machine. Browser conversion depends on Chromium decoding that format; the host path depends on DSH Desktop's Sharp. **HEIC/HEIF, XPM, PSD, JXL, and camera RAW are not guaranteed** and may be reported as unsupported.
 - Image attachment uses the current DSH conversation API. If your DSH version cannot attach images from the dialog, paste the image directly into the composer instead.
 - The composer must be empty (no draft text or attachments) before using the quick fact-check dialog.
 - The depth setting guides the model's prompt; it is not a hard token or tool-call limit.

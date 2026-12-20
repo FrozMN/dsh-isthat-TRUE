@@ -18,14 +18,20 @@ window.__ModuleLoader__.load({
     }
 
     const NS = 'isthat-true'
-    const ALLOWED_IMAGES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
-    const EXTENSION_TYPES = {
+    const NATIVE_IMAGE_TYPES = {
       png: 'image/png',
-      jpg: 'image/jpeg',
       jpeg: 'image/jpeg',
-      webp: 'image/webp',
       gif: 'image/gif',
+      webp: 'image/webp',
     }
+    const IMAGE_EXTENSIONS = new Set([
+      'png', 'jpg', 'jpeg', 'jfif', 'webp', 'gif', 'bmp', 'dib', 'tif', 'tiff',
+      'avif', 'heic', 'heif', 'svg', 'ico', 'cur', 'xpm', 'psd', 'jxl', 'jp2', 'jpx', 'exr',
+    ])
+    const BROWSER_FORMATS = new Set(['bmp', 'dib', 'ico', 'cur', 'avif'])
+    const MAX_BROWSER_SIDE = 4096
+    const MAX_BROWSER_OUTPUT_BYTES = 12 * 1024 * 1024
+    const MAX_HOST_INPUT_BYTES = 24 * 1024 * 1024
 
     const EN = {
       'action.label': 'Is that TRUE?',
@@ -43,6 +49,7 @@ window.__ModuleLoader__.load({
       'placeholder': 'Paste the claim or web link here…',
       'images.add': 'Add images',
       'images.drop': 'Drop images here, paste with Ctrl+V, or choose files.',
+      'images.converting': 'Converting image…',
       'images.remove': 'Remove image',
       'send': 'Check',
       'busy': 'Sending…',
@@ -52,12 +59,17 @@ window.__ModuleLoader__.load({
       'warning.composerBusy':
         'The composer already has a draft or attachment. Clear it before using quick fact-check.',
       'error.empty': 'Add some text, a link, or an image first.',
-      'error.imageType': 'Only PNG, JPEG, WebP, and GIF images are supported.',
       'error.busy': 'The composer is busy. Try again in a moment.',
       'error.images':
         'Could not attach the images in this DSH version. Try pasting the image into the composer instead.',
       'error.unavailable': 'The composer is not available.',
       'error.unknown': 'Could not send the fact-check prompt.',
+      'error.converting': 'Images are still converting. Wait a moment and try again.',
+      'error.convertUnavailable': 'The built-in desktop image converter is unavailable. Try PNG, JPEG, WebP, or GIF instead.',
+      'error.convertFailed': 'Could not convert this image. Try converting it to PNG or JPEG first.',
+      'error.unsupported': 'This image format is not supported by the built-in converter.',
+      'error.heic': 'HEIC/HEIF cannot be decoded by the bundled desktop converter. Convert it to PNG or JPEG first.',
+      'error.tooLarge': 'This image is too large to convert (max 24 MB). Resize it first.',
     }
 
     const ZH = {
@@ -76,6 +88,7 @@ window.__ModuleLoader__.load({
       'placeholder': '在这里粘贴待核查的文字或网页链接…',
       'images.add': '添加图片',
       'images.drop': '拖入图片、Ctrl+V 粘贴，或选择文件。',
+      'images.converting': '正在转换图片…',
       'images.remove': '移除图片',
       'send': '核查',
       'busy': '发送中…',
@@ -84,11 +97,16 @@ window.__ModuleLoader__.load({
       'hint': 'Enter 发送 · Shift+Enter 换行',
       'warning.composerBusy': '输入框里已有草稿或附件，请先清空再使用快速核查。',
       'error.empty': '请先输入文字、链接或添加图片。',
-      'error.imageType': '只支持 PNG、JPEG、WebP、GIF 图片。',
       'error.busy': '输入框正在发送或处理中，请稍后再试。',
       'error.images': '当前 DSH 版本无法从该窗口附加图片，请尝试直接把图片粘贴到输入框。',
       'error.unavailable': '当前输入框不可用。',
       'error.unknown': '发送核查提示词失败。',
+      'error.converting': '图片仍在转换，请稍候再试。',
+      'error.convertUnavailable': '内置桌面图片转换器不可用，请改用 PNG/JPEG/WebP/GIF。',
+      'error.convertFailed': '无法转换这张图片，请先转成 PNG 或 JPEG 后再试。',
+      'error.unsupported': '内置转换器不支持这种图片格式。',
+      'error.heic': '内置桌面转换器无法解码 HEIC/HEIF，请先转成 PNG 或 JPEG。',
+      'error.tooLarge': '图片太大，无法转换（最多 24 MB），请先压缩。',
     }
 
     const CSS = `
@@ -195,25 +213,205 @@ window.__ModuleLoader__.load({
       return Boolean(file && typeof file.type === 'string' && file.type.startsWith('image/'))
     }
 
-    function isImageCandidate(file) {
-      if (isImageFile(file)) return true
-      const extension = String(file?.name || '').split('.').pop().toLowerCase()
-      return Boolean(EXTENSION_TYPES[extension])
+    function imageExtension(file) {
+      return String(file?.name || '').split('.').pop().toLowerCase()
     }
 
-    function normalizeImageFile(file) {
-      let type = String(file.type || '').toLowerCase()
-      if (!ALLOWED_IMAGES.has(type)) {
-        const extension = String(file.name || '').split('.').pop().toLowerCase()
-        type = EXTENSION_TYPES[extension] || ''
+    function isImageCandidate(file) {
+      if (isImageFile(file)) return true
+      return IMAGE_EXTENSIONS.has(imageExtension(file))
+    }
+
+    function byteString(bytes, start, length) {
+      let text = ''
+      const end = Math.min(bytes.length, start + length)
+      for (let index = start; index < end; index += 1) text += String.fromCharCode(bytes[index])
+      return text
+    }
+
+    function sniffImageFormat(bytes) {
+      if (!bytes || bytes.length < 2) return 'unknown'
+      if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+        && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return 'png'
+      if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpeg'
+      if (bytes.length >= 6 && byteString(bytes, 0, 3) === 'GIF') return 'gif'
+      if (bytes.length >= 12 && byteString(bytes, 0, 4) === 'RIFF' && byteString(bytes, 8, 4) === 'WEBP') return 'webp'
+      if (bytes[0] === 0x42 && bytes[1] === 0x4d) return 'bmp'
+      if (bytes.length >= 4 && (
+        (bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0)
+        || (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0 && bytes[3] === 0x2a)
+      )) return 'tiff'
+      if (bytes.length >= 4 && bytes[0] === 0 && bytes[1] === 0 && (bytes[2] === 1 || bytes[2] === 2) && bytes[3] === 0) {
+        return bytes[2] === 1 ? 'ico' : 'cur'
       }
-      if (!ALLOWED_IMAGES.has(type)) return null
-      if (file.type === type) return file
+      if (bytes.length >= 12 && byteString(bytes, 4, 4) === 'ftyp') {
+        const brands = byteString(bytes, 4, Math.min(bytes.length - 4, 64)).toLowerCase()
+        if (brands.includes('avif') || brands.includes('avis')) return 'avif'
+        if (brands.includes('jxl ')) return 'jxl'
+        if (['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'mif1', 'msf1'].some((brand) => brands.includes(brand))) return 'heic'
+      }
+      if (bytes.length >= 4 && byteString(bytes, 0, 4) === '8BPS') return 'psd'
+      if (bytes.length >= 4) {
+        const headerSize = bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)
+        if ([12, 40, 52, 56, 64, 108, 124].includes(headerSize)) return 'dib'
+      }
+      const head = new TextDecoder().decode(bytes.subarray(0, Math.min(bytes.length, 4096))).replace(/^\uFEFF/, '')
+      if (/^\s*(?:<\?xml|<svg|<!--|<!DOCTYPE)/i.test(head) && /<svg[\s>]/i.test(head)) return 'svg'
+      if (/^\s*\/\* XPM \*\//.test(head) || /^\s*! XPM2/.test(head)) return 'xpm'
+      return 'unknown'
+    }
+
+    function fileBaseName(file) {
+      const name = String(file?.name || '').replace(/\.[^.]+$/, '')
+      return name || 'image'
+    }
+
+    function fileToDataUrl(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result || ''))
+        reader.onerror = () => reject(reader.error || new Error('could not read image data'))
+        reader.readAsDataURL(file)
+      })
+    }
+
+    function readUint32LE(bytes, offset) {
+      return (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0
+    }
+
+    function dibToBmp(bytes) {
+      if (!bytes || bytes.length < 40) return null
+      const headerSize = readUint32LE(bytes, 0)
+      if (![40, 52, 56, 64, 108, 124].includes(headerSize) || headerSize + 14 > bytes.length) return null
+      const bitCount = bytes[14] | (bytes[15] << 8)
+      const compression = readUint32LE(bytes, 16)
+      const colorsUsed = readUint32LE(bytes, 32)
+      const paletteBytes = bitCount <= 8 ? (colorsUsed || (1 << bitCount)) * 4 : 0
+      const maskBytes = headerSize === 40 && compression === 3 ? 12 : headerSize === 40 && compression === 6 ? 16 : 0
+      const pixelOffset = 14 + headerSize + paletteBytes + maskBytes
+      if (pixelOffset > 14 + bytes.length) return null
+      const output = new Uint8Array(14 + bytes.length)
+      output[0] = 0x42
+      output[1] = 0x4d
+      output[2] = output.length & 0xff
+      output[3] = (output.length >>> 8) & 0xff
+      output[4] = (output.length >>> 16) & 0xff
+      output[5] = (output.length >>> 24) & 0xff
+      output[10] = pixelOffset & 0xff
+      output[11] = (pixelOffset >>> 8) & 0xff
+      output[12] = (pixelOffset >>> 16) & 0xff
+      output[13] = (pixelOffset >>> 24) & 0xff
+      output.set(bytes, 14)
+      return output
+    }
+
+    async function convertImageInBrowser(file, format) {
+      let source = file
+      if (format === 'dib') {
+        const bmp = dibToBmp(new Uint8Array(await file.arrayBuffer()))
+        if (!bmp) throw new Error('could not wrap DIB as BMP')
+        source = new File([bmp], `${fileBaseName(file)}.bmp`, { type: 'image/bmp' })
+      }
+      const objectUrl = URL.createObjectURL(source)
       try {
-        return new File([file], file.name || 'image', { type })
-      } catch {
-        return file
+        const image = await new Promise((resolve, reject) => {
+          const element = new Image()
+          element.onload = () => resolve(element)
+          element.onerror = () => reject(new Error('browser image decode failed'))
+          element.src = objectUrl
+        })
+        const width = Number(image.naturalWidth || image.width)
+        const height = Number(image.naturalHeight || image.height)
+        if (!width || !height) throw new Error('browser image has no dimensions')
+        const scale = Math.min(1, MAX_BROWSER_SIDE / Math.max(width, height))
+        const canvas = document.createElement('canvas')
+        canvas.width = Math.max(1, Math.round(width * scale))
+        canvas.height = Math.max(1, Math.round(height * scale))
+        const context = canvas.getContext('2d')
+        if (!context) throw new Error('2D canvas is unavailable')
+        context.drawImage(image, 0, 0, canvas.width, canvas.height)
+
+        const png = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))
+        if (!png) throw new Error('PNG encoding failed')
+        let blob = png
+        let extension = 'png'
+        let mediaType = 'image/png'
+        if (png.size > MAX_BROWSER_OUTPUT_BYTES) {
+          const webp = await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', 0.9))
+          if (webp && webp.size < png.size) {
+            blob = webp
+            extension = 'webp'
+            mediaType = 'image/webp'
+          }
+        }
+        return new File([blob], `${fileBaseName(file)}.${extension}`, { type: mediaType })
+      } finally {
+        URL.revokeObjectURL(objectUrl)
       }
+    }
+
+    async function convertImageOnHost(file, format, t) {
+      if (file.size > MAX_HOST_INPUT_BYTES) throw new Error(t('error.tooLarge'))
+      const dataUrl = await fileToDataUrl(file)
+      const comma = dataUrl.indexOf(',')
+      const data = comma >= 0 ? dataUrl.slice(comma + 1) : ''
+      let response
+      try {
+        response = await fetch(new URL('isthat-true/convert', document.baseURI).toString(), {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ data }),
+        })
+      } catch {
+        throw new Error(t('error.convertUnavailable'))
+      }
+      let payload = null
+      try {
+        payload = await response.json()
+      } catch {
+        payload = null
+      }
+      if (!response.ok || !payload || payload.ok !== true) {
+        const code = payload?.error?.code
+        if (code === 'IMAGE_CONVERTER_UNAVAILABLE') throw new Error(t('error.convertUnavailable'))
+        if (code === 'IMAGE_TOO_LARGE') throw new Error(t('error.tooLarge'))
+        if (format === 'heic' || format === 'heif') throw new Error(t('error.heic'))
+        if (code === 'UNSUPPORTED_IMAGE' || code === 'IMAGE_CONVERT_FAILED' || response.status === 422) {
+          throw new Error(t('error.unsupported'))
+        }
+        throw new Error(t('error.convertFailed'))
+      }
+      let binary
+      try {
+        binary = atob(String(payload.data || ''))
+      } catch {
+        throw new Error(t('error.convertFailed'))
+      }
+      const bytes = new Uint8Array(binary.length)
+      for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
+      const mediaType = payload.mediaType === 'image/webp' ? 'image/webp' : 'image/png'
+      const extension = mediaType === 'image/webp' ? 'webp' : 'png'
+      return new File([bytes], `${fileBaseName(file)}.${extension}`, { type: mediaType })
+    }
+
+    async function prepareImageFile(file, t) {
+      const head = new Uint8Array(await file.slice(0, 4096).arrayBuffer())
+      const format = sniffImageFormat(head)
+      const nativeType = NATIVE_IMAGE_TYPES[format]
+      if (nativeType) {
+        if (file.type === nativeType) return file
+        return new File([file], file.name || `image.${format === 'jpeg' ? 'jpg' : format}`, { type: nativeType })
+      }
+      if (file.size > MAX_HOST_INPUT_BYTES) throw new Error(t('error.tooLarge'))
+      if (BROWSER_FORMATS.has(format)) {
+        try {
+          return await convertImageInBrowser(file, format)
+        } catch {
+          // Fall through to the desktop Sharp converter.
+        }
+      }
+      return await convertImageOnHost(file, format, t)
     }
 
     function isWebLink(text) {
@@ -288,11 +486,13 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState(false)
       const [dragOver, setDragOver] = React.useState(false)
       const [depth, setDepth] = React.useState('quick')
+      const [converting, setConverting] = React.useState(0)
       const triggerRef = React.useRef(null)
       const textRef = React.useRef(null)
       const fileRef = React.useRef(null)
       const modalRef = React.useRef(null)
       const imagesRef = React.useRef(images)
+      const sessionEpochRef = React.useRef(0)
       imagesRef.current = images
 
       const revokeImages = (items) => {
@@ -307,6 +507,7 @@ window.__ModuleLoader__.load({
 
       const closeModal = React.useCallback(() => {
         if (busy) return
+        sessionEpochRef.current += 1
         setOpen(false)
         setError('')
         setText('')
@@ -337,6 +538,7 @@ window.__ModuleLoader__.load({
 
       const openModal = () => {
         if (open || busy) return
+        sessionEpochRef.current += 1
         setError('')
         setText('')
         setImages((current) => {
@@ -346,24 +548,41 @@ window.__ModuleLoader__.load({
         setOpen(true)
       }
 
-      const addImageFiles = (fileList) => {
+      const addImageFiles = async (fileList) => {
+        const candidates = Array.from(fileList || []).filter(isImageCandidate)
+        if (candidates.length === 0) return
+        const epoch = sessionEpochRef.current
+        setConverting((count) => count + 1)
         const next = []
-        for (const file of Array.from(fileList || [])) {
-          if (!isImageCandidate(file)) continue
-          const normalized = normalizeImageFile(file)
-          if (!normalized) {
-            setError(t('error.imageType'))
-            continue
+        let failed = false
+        try {
+          for (const file of candidates) {
+            if (epoch !== sessionEpochRef.current) {
+              revokeImages(next)
+              return
+            }
+            try {
+              const normalized = await prepareImageFile(file, t)
+              if (epoch !== sessionEpochRef.current) {
+                revokeImages(next)
+                return
+              }
+              next.push({
+                id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+                file: normalized,
+                url: URL.createObjectURL(normalized),
+              })
+            } catch (error) {
+              failed = true
+              setError(error instanceof Error ? error.message : t('error.convertFailed'))
+            }
           }
-          next.push({
-            id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-            file: normalized,
-            url: URL.createObjectURL(normalized),
-          })
-        }
-        if (next.length > 0) {
-          setImages((current) => [...current, ...next])
-          setError('')
+          if (next.length > 0 && epoch === sessionEpochRef.current) {
+            setImages((current) => [...current, ...next])
+            if (!failed) setError('')
+          }
+        } finally {
+          setConverting((count) => Math.max(0, count - 1))
         }
       }
 
@@ -377,6 +596,10 @@ window.__ModuleLoader__.load({
 
       const submit = async () => {
         if (busy) return
+        if (converting > 0) {
+          setError(t('error.converting'))
+          return
+        }
         const trimmed = text.trim()
         if (trimmed.length === 0 && images.length === 0) {
           setError(t('error.empty'))
@@ -417,6 +640,7 @@ window.__ModuleLoader__.load({
 
           const prompt = buildPrompt(trimmed, images.length, depth)
           inputActions.setDraft(prompt)
+          sessionEpochRef.current += 1
           setOpen(false)
           setText('')
           setDragOver(false)
@@ -556,7 +780,7 @@ window.__ModuleLoader__.load({
                 className: `istt-drop${dragOver ? ' istt-drag' : ''}`,
                 'data-isthat-true': 'add-images',
                 onClick: () => fileRef.current?.click?.(),
-              }, t('images.drop'))
+              }, converting > 0 ? t('images.converting') : t('images.drop'))
             : h('div', { className: 'istt-images', 'data-isthat-true': 'images' },
                 images.map((image) => h('div', { key: image.id, className: 'istt-thumb', 'data-isthat-true': 'image' },
                   h('img', { src: image.url, alt: image.file.name || 'image' }),
@@ -573,12 +797,12 @@ window.__ModuleLoader__.load({
                   className: 'istt-add',
                   'data-isthat-true': 'add-images',
                   onClick: () => fileRef.current?.click?.(),
-                }, `+ ${t('images.add')}`),
+                }, converting > 0 ? t('images.converting') : `+ ${t('images.add')}`),
               ),
           h('input', {
             ref: fileRef,
             type: 'file',
-            accept: 'image/png,image/jpeg,image/webp,image/gif',
+            accept: 'image/*,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.dib,.tif,.tiff,.avif,.heic,.heif,.svg,.ico,.cur,.xpm,.psd,.jxl,.jp2,.jpx,.exr',
             multiple: true,
             style: { display: 'none' },
             'data-isthat-true': 'file-input',
@@ -597,7 +821,7 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 className: 'istt-button istt-primary',
                 'data-isthat-true': 'send',
-                disabled: busy || phase !== 'plain' || hasBlockingInput,
+                disabled: busy || converting > 0 || phase !== 'plain' || hasBlockingInput,
                 onClick: submit,
               }, busy ? t('busy') : t('send')),
             ),
@@ -620,7 +844,7 @@ window.__ModuleLoader__.load({
           'aria-haspopup': 'dialog',
           'aria-expanded': open,
           title: t('action.title'),
-          disabled: busy || phase !== 'plain',
+          disabled: busy || converting > 0 || phase !== 'plain',
           onClick: openModal,
         },
           h(QuestionIcon),
@@ -650,6 +874,7 @@ window.__ModuleLoader__.load({
           locale: NS,
         }, (props) => h(IsThatTrueAction, { ...props, t, rootCtx: ctx })))
       },
+      __testing: { sniffImageFormat, dibToBmp },
     }
   },
 })
